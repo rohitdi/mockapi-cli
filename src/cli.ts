@@ -6,6 +6,7 @@ function printHelp(): void {
   console.log(`Usage: mockapi <db.json> [options]
 
 Options:
+  --watch          Reload the database when the file changes
   --port <num>     Port to listen on (default: 3000)
   --delay <ms>     Artificial response delay in ms (default: 0)
   --cors           Enable permissive CORS headers + OPTIONS
@@ -15,6 +16,7 @@ Options:
 
 interface CliArgs {
   dbPath: string;
+  watch: boolean;
   port: number;
   delayMs: number;
   cors: boolean;
@@ -23,6 +25,7 @@ interface CliArgs {
 
 function parseArgs(argv: string[]): CliArgs | null {
   let dbPath = "";
+  let watch = false;
   let port = 3000;
   let delayMs = 0;
   let cors = false;
@@ -33,6 +36,8 @@ function parseArgs(argv: string[]): CliArgs | null {
     if (arg === "--help" || arg === "-h") {
       printHelp();
       return null;
+    } else if (arg === "--watch") {
+      watch = true;
     } else if (arg === "--cors") {
       cors = true;
     } else if (arg === "--no-persist") {
@@ -62,7 +67,7 @@ function parseArgs(argv: string[]): CliArgs | null {
     throw new Error("Missing <db.json> path. Run with --help for usage.");
   }
 
-  return { dbPath: resolve(dbPath), port, delayMs, cors, persist };
+  return { dbPath: resolve(dbPath), watch, port, delayMs, cors, persist };
 }
 
 try {

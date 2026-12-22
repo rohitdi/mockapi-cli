@@ -3,6 +3,7 @@ import { DbStore, isPlainObject } from "./store.js";
 
 export interface MockServerOptions {
   dbPath: string;
+  watch?: boolean;
   delayMs?: number;
   cors?: boolean;
   persist?: boolean;
@@ -132,6 +133,12 @@ export function createMockServer(options: MockServerOptions): { server: Server; 
       return;
     }
 
+    function resourceWasReloaded(): boolean {
+      if (!options.watch || store.getResource(resourceName) === resource) return false;
+      sendJson(res, 409, { error: "Database changed while reading the request; retry the request." });
+      return true;
+    }
+
     // Singleton object resource
     if (isPlainObject(resource)) {
       if (itemId !== undefined) {
@@ -154,6 +161,7 @@ export function createMockServer(options: MockServerOptions): { server: Server; 
           sendJson(res, 400, { error: "Request body must be a JSON object." });
           return;
         }
+        if (resourceWasReloaded()) return;
         const next = method === "PUT" ? body : { ...resource, ...body };
         store.setResource(resourceName, next);
         sendJson(res, 200, next);
@@ -201,6 +209,7 @@ export function createMockServer(options: MockServerOptions): { server: Server; 
           sendJson(res, 400, { error: "Request body must be a JSON object." });
           return;
         }
+        if (resourceWasReloaded()) return;
         const newId = body.id !== undefined ? body.id : store.nextId(items);
         const created = { ...body, id: newId };
         items.push(created);
@@ -243,6 +252,7 @@ export function createMockServer(options: MockServerOptions): { server: Server; 
         sendJson(res, 400, { error: "Request body must be a JSON object." });
         return;
       }
+      if (resourceWasReloaded()) return;
       const existingId = items[idx].id;
       const updated =
         method === "PUT"
@@ -257,5 +267,9 @@ export function createMockServer(options: MockServerOptions): { server: Server; 
     sendJson(res, 405, { error: `Method ${method} not allowed.` });
   });
 
+  if (options.watch) {
+    const watcher = store.watch();
+    server.once("close", () => watcher.close());
+  }
   return { server, store };
 }
