@@ -47,6 +47,20 @@ curl -X POST http://localhost:3000/posts -H "Content-Type: application/json" -d 
 curl -X PATCH http://localhost:3000/profile -H "Content-Type: application/json" -d '{"version":"1.0.1"}'
 ```
 
+### Reload external edits
+
+```bash
+npm start -- examples/db.json --watch
+```
+
+By default the database is loaded once. With `--watch`, editing or replacing the
+file reloads its contents without restarting the server. Missing or invalid
+files leave the last valid data in memory until a valid file is saved again.
+If a resource is reloaded while a write request body is still arriving, the
+server returns HTTP 409 so the client can retry against the new data.
+With `--no-persist`, a reload replaces any in-memory edits without writing them
+to disk.
+
 ## Running tests
 
 ```bash
@@ -59,7 +73,7 @@ Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and 
 
 ### Good first issues
 
-1. Add `--watch` mode using `fs.watch` to reload `db.json` when edited externally.
+1. [x] Add `--watch` mode using `fs.watch` to reload `db.json` when edited externally.
 2. Add range/operator query filters like `_gte`, `_lte`, and `_ne` (e.g. `?views_gte=100`).
 3. Add a `--routes custom-routes.json` flag for custom URL path rewriting.
 

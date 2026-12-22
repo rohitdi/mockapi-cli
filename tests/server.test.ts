@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Server } from "node:http";
+import { once } from "node:events";
+import { request, type Server } from "node:http";
 import { createMockServer } from "../src/server.js";
 
 const SAMPLE_DB = {
@@ -24,7 +25,7 @@ describe("mockapi-cli server", () => {
     }
   });
 
-  async function startTestServer(opts: { delayMs?: number; cors?: boolean; persist?: boolean } = {}) {
+  async function startTestServer(opts: { delayMs?: number; cors?: boolean; persist?: boolean; watch?: boolean } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "mockapi-test-"));
     const dbPath = join(dir, "db.json");
     writeFileSync(dbPath, JSON.stringify(SAMPLE_DB, null, 2), "utf-8");
@@ -39,8 +40,81 @@ describe("mockapi-cli server", () => {
       rmSync(dir, { recursive: true, force: true });
     });
 
-    return { baseUrl: `http://127.0.0.1:${port}`, dbPath };
+    return { baseUrl: `http://127.0.0.1:${port}`, dbPath, server };
   }
+
+  it("passes --watch through the CLI alongside --no-persist", async () => {
+    const create = vi.fn(() => ({ server: { listen: vi.fn() } }));
+    vi.doMock("../src/server.js", () => ({ createMockServer: create }));
+    const argv = process.argv;
+    const exit = vi.spyOn(process, "exit").mockImplementation(() => {
+      throw new Error("CLI exited");
+    });
+    try {
+      process.argv = ["node", "mockapi", "db.json", "--watch", "--no-persist"];
+      await import("../src/cli.js");
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ watch: true, persist: false }));
+    } finally {
+      process.argv = argv;
+      exit.mockRestore();
+      vi.doUnmock("../src/server.js");
+    }
+  });
+
+  it("reloads edits and repeated atomic replacements only in watch mode", async () => {
+    const { baseUrl, dbPath } = await startTestServer({ watch: true });
+    const snapshot = createMockServer({ dbPath });
+    const readProfile = async () => (await fetch(`${baseUrl}/profile`)).json();
+
+    writeFileSync(dbPath, JSON.stringify({ profile: { version: 1 } }));
+    await expect.poll(readProfile).toEqual({ version: 1 });
+    for (const version of [2, 3]) {
+      const tmp = dbPath + ".tmp";
+      writeFileSync(tmp, JSON.stringify({ profile: { version } }));
+      renameSync(tmp, dbPath);
+      await expect.poll(readProfile).toEqual({ version });
+    }
+    expect(snapshot.store.getResource("profile")).toEqual(SAMPLE_DB.profile);
+  });
+
+  it("keeps the last valid data after a broken edit and recovers on the next save", async () => {
+    const { baseUrl, dbPath } = await startTestServer({ watch: true, persist: false });
+    const readProfile = async () => (await fetch(`${baseUrl}/profile`)).json();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      writeFileSync(dbPath, "{broken");
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining(dbPath)));
+      expect(await readProfile()).toEqual(SAMPLE_DB.profile);
+      writeFileSync(dbPath, JSON.stringify({ profile: { siteName: "Recovered" } }));
+      await expect.poll(readProfile).toEqual({ siteName: "Recovered" });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("does not overwrite a reloaded resource with a pending write", async () => {
+    const { baseUrl, dbPath, server } = await startTestServer({ watch: true });
+    const started = once(server, "request");
+    const pending = request(`${baseUrl}/profile`, { method: "PATCH" });
+    const responded = once(pending, "response");
+    // Closing a partial request during cleanup can reject before we await it.
+    void responded.catch(() => {});
+    try {
+      pending.write('{"edited":');
+      await started;
+      const latest = { profile: { version: 42 } };
+      writeFileSync(dbPath, JSON.stringify(latest));
+      await expect.poll(async () => (await fetch(`${baseUrl}/profile`)).json())
+        .toEqual(latest.profile);
+      pending.end("true}");
+      const [response] = await responded;
+      response.resume();
+      expect(response.statusCode).toBe(409);
+      expect(JSON.parse(readFileSync(dbPath, "utf-8"))).toEqual(latest);
+    } finally {
+      pending.destroy();
+    }
+  });
 
   it("lists resources and supports full CRUD on arrays with persistence", async () => {
     const { baseUrl, dbPath } = await startTestServer({ persist: true });
